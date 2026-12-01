@@ -44,7 +44,7 @@ The app authenticates downloaded updates against the release workflow's Sigstore
 
 ## Development
 
-Requires the Go version in [`go.mod`](go.mod); the desktop app also needs Node.js 20.
+Requires the Go version in [`go.mod`](go.mod); the desktop app also needs Node.js 24.
 
 ```sh
 go test ./...
