@@ -76,7 +76,7 @@ func (e *ehbpEnclave) transport(t *testing.T) http.RoundTripper {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return upstreamTransport(&plainHTTPTransport{transport: transport}, tinfoil.TransportModeEHBP)
+	return upstreamTransport(&plainHTTPTransport{transport: transport}, tinfoil.EHBP{})
 }
 
 // plainHTTPTransport rewrites the https scheme the reverse proxy Director sets

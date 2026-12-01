@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -175,23 +176,23 @@ func TestVerificationDocumentHandler(t *testing.T) {
 	}
 }
 
-func TestEnclavePinKeepsRepoAndProjectSeparate(t *testing.T) {
-	router := tinfoil.Pin{Repo: defaultEnclaveRepo, Project: defaultEnclaveRepo}
+func TestEnclaveTrustKeepsRepoAndProjectSeparate(t *testing.T) {
+	router := tinfoil.EitherPin{Repo: defaultEnclaveRepo, Project: defaultEnclaveRepo}
 	cases := []struct {
 		name        string
 		host        string
-		requested   tinfoil.Pin
+		requested   pin
 		wantEnclave bool
-		wantPin     tinfoil.Pin
+		wantTrust   tinfoil.Trust
 	}{
 		{name: "no flags", wantEnclave: false},
-		{name: "router repo only", requested: tinfoil.Pin{Repo: defaultEnclaveRepo}, wantEnclave: false},
-		{name: "host only", host: "enclave.example.com", wantEnclave: true, wantPin: router},
-		{name: "repo", host: "enclave.example.com", requested: tinfoil.Pin{Repo: "example/model"}, wantEnclave: true, wantPin: tinfoil.Pin{Repo: "example/model"}},
-		{name: "router repo with host", host: "enclave.example.com", requested: tinfoil.Pin{Repo: defaultEnclaveRepo}, wantEnclave: true, wantPin: tinfoil.Pin{Repo: defaultEnclaveRepo}},
-		{name: "project", host: "enclave.example.com", requested: tinfoil.Pin{Project: "example/model"}, wantEnclave: true, wantPin: tinfoil.Pin{Project: "example/model"}},
-		{name: "router project without host", requested: tinfoil.Pin{Project: defaultEnclaveRepo}, wantEnclave: true, wantPin: tinfoil.Pin{Project: defaultEnclaveRepo}},
-		{name: "repo and project", host: "enclave.example.com", requested: tinfoil.Pin{Repo: "example/model", Project: "example/registry-model"}, wantEnclave: true, wantPin: tinfoil.Pin{Repo: "example/model", Project: "example/registry-model"}},
+		{name: "router repo only", requested: pin{Repo: defaultEnclaveRepo}, wantEnclave: false},
+		{name: "host only", host: "enclave.example.com", wantEnclave: true, wantTrust: router},
+		{name: "repo", host: "enclave.example.com", requested: pin{Repo: "example/model"}, wantEnclave: true, wantTrust: tinfoil.RepoPin{Repo: "example/model"}},
+		{name: "router repo with host", host: "enclave.example.com", requested: pin{Repo: defaultEnclaveRepo}, wantEnclave: true, wantTrust: tinfoil.RepoPin{Repo: defaultEnclaveRepo}},
+		{name: "project", host: "enclave.example.com", requested: pin{Project: "example/model"}, wantEnclave: true, wantTrust: tinfoil.ProjectPin{Project: "example/model"}},
+		{name: "router project without host", requested: pin{Project: defaultEnclaveRepo}, wantEnclave: true, wantTrust: tinfoil.ProjectPin{Project: defaultEnclaveRepo}},
+		{name: "repo and project", host: "enclave.example.com", requested: pin{Repo: "example/model", Project: "example/registry-model"}, wantEnclave: true, wantTrust: tinfoil.EitherPin{Repo: "example/model", Project: "example/registry-model"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -201,8 +202,9 @@ func TestEnclavePinKeepsRepoAndProjectSeparate(t *testing.T) {
 			if !tc.wantEnclave {
 				return
 			}
-			if got := enclavePin(tc.requested); got != tc.wantPin {
-				t.Fatalf("enclavePin = %+v, want %+v", got, tc.wantPin)
+			// ProjectPin holds a slice, so trusts compare with DeepEqual.
+			if got := enclaveTrust(tc.requested); !reflect.DeepEqual(got, tc.wantTrust) {
+				t.Fatalf("enclaveTrust = %#v, want %#v", got, tc.wantTrust)
 			}
 		})
 	}
@@ -1290,12 +1292,16 @@ func (r *recordingRoundTripper) RoundTrip(_ *http.Request) (*http.Response, erro
 	}, nil
 }
 
-func TestReadEnclaveConfigRequiresHostAndExcludesPins(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "tinfoil-config.yml")
-	if err := os.WriteFile(path, []byte("cvm-version: test\n"), 0o600); err != nil {
+func TestReadEnclaveConfigRequiresHostJSONAndNoPins(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "tinfoil-config.json")
+	if err := os.WriteFile(path, []byte(`{"cvm-version": "test"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	empty := filepath.Join(t.TempDir(), "empty.yml")
+	yaml := filepath.Join(t.TempDir(), "tinfoil-config.yml")
+	if err := os.WriteFile(yaml, []byte("cvm-version: test\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	empty := filepath.Join(t.TempDir(), "empty.json")
 	if err := os.WriteFile(empty, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -1304,18 +1310,19 @@ func TestReadEnclaveConfigRequiresHostAndExcludesPins(t *testing.T) {
 		path    string
 		unset   bool
 		host    string
-		pin     tinfoil.Pin
+		pin     pin
 		want    string
 		wantErr bool
 	}{
 		{name: "unset", unset: true, host: "enclave.example.com"},
 		{name: "set but empty", host: "enclave.example.com", wantErr: true},
-		{name: "with host", path: path, host: "enclave.example.com", want: "cvm-version: test\n"},
+		{name: "with host", path: path, host: "enclave.example.com", want: `{"cvm-version": "test"}`},
 		{name: "without host", path: path, wantErr: true},
-		{name: "with repo", path: path, host: "enclave.example.com", pin: tinfoil.Pin{Repo: "example/model"}, wantErr: true},
-		{name: "with project", path: path, host: "enclave.example.com", pin: tinfoil.Pin{Project: "example/model"}, wantErr: true},
-		{name: "missing file", path: filepath.Join(t.TempDir(), "missing.yml"), host: "enclave.example.com", wantErr: true},
+		{name: "with repo", path: path, host: "enclave.example.com", pin: pin{Repo: "example/model"}, wantErr: true},
+		{name: "with project", path: path, host: "enclave.example.com", pin: pin{Project: "example/model"}, wantErr: true},
+		{name: "missing file", path: filepath.Join(t.TempDir(), "missing.json"), host: "enclave.example.com", wantErr: true},
 		{name: "empty file", path: empty, host: "enclave.example.com", wantErr: true},
+		{name: "yaml file", path: yaml, host: "enclave.example.com", wantErr: true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

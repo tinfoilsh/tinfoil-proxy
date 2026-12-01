@@ -27,10 +27,11 @@ type verificationSummary struct {
 	ExpiresAt         string `json:"expires_at"`
 }
 
-func newVerificationSummary(enclave string, verification *verify.Verification) *verificationSummary {
-	if verification == nil {
+func newVerificationSummary(enclave string, report *verify.VerificationReport) *verificationSummary {
+	if report == nil || report.VerifiedFacts == nil {
 		return nil
 	}
+	verification := report.VerifiedFacts
 	fingerprint, _ := verification.TLSPublicKeyFP()
 	// A config registry project is reported apart from the GitHub repository
 	// of the code or runtime it runs.
@@ -43,7 +44,7 @@ func newVerificationSummary(enclave string, verification *verify.Verification) *
 		ReleaseDigest:     verification.CodeDigest(),
 		Platform:          platformName(verification.EnclaveMeasurement()),
 		TLSKeyFingerprint: fingerprint,
-		VerifiedAt:        verification.Metadata().VerifiedAt.UTC().Format(time.RFC3339Nano),
+		VerifiedAt:        report.Metadata.VerifiedAt.UTC().Format(time.RFC3339Nano),
 		ExpiresAt:         verification.FreshnessExpiresAt().UTC().Format(time.RFC3339Nano),
 	}
 }

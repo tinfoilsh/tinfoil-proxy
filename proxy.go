@@ -24,7 +24,6 @@ import (
 	log "github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
 	"github.com/tinfoilsh/tinfoil-go"
-	"github.com/tinfoilsh/tinfoil-go/verify"
 )
 
 const (
@@ -137,7 +136,7 @@ func runProxy(cmd *cobra.Command, args []string) error {
 	}
 	cacheSecret := resolveUserCacheSecret(userCacheSecret, cmd.Flags().Changed(userCacheSecretFlag))
 
-	requestedEnclave, requestedPin := enclaveHost, tinfoil.Pin{Repo: repo, Project: project}
+	requestedEnclave, requestedPin := enclaveHost, pin{Repo: repo, Project: project}
 	config, err := readEnclaveConfig(configFile, cmd.Flags().Changed("config"), requestedEnclave, requestedPin)
 	if err != nil {
 		return err
@@ -148,7 +147,6 @@ func runProxy(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	enclaveHost = initial.host
-	repo, project = initial.pin.Repo, initial.pin.Project
 	log.Debug("secure HTTP client created successfully")
 
 	reloading := newReloadingUpstream(initial, func() (*upstream, error) {
@@ -242,12 +240,20 @@ func serveUntilSignaled(server *http.Server, listener net.Listener, draining *at
 	return nil
 }
 
-func resolveTransportMode(value string) (tinfoil.TransportMode, error) {
-	switch mode := tinfoil.TransportMode(value); mode {
-	case tinfoil.TransportModeTLS, tinfoil.TransportModeEHBP:
-		return mode, nil
+// The --transport values.
+const (
+	transportTLS  = "tls"
+	transportEHBP = "ehbp"
+)
+
+func resolveTransportMode(value string) (tinfoil.Transport, error) {
+	switch value {
+	case transportTLS:
+		return tinfoil.TLS{}, nil
+	case transportEHBP:
+		return tinfoil.EHBP{}, nil
 	}
-	return "", fmt.Errorf("unknown transport %q: use %q or %q", value, tinfoil.TransportModeTLS, tinfoil.TransportModeEHBP)
+	return nil, fmt.Errorf("unknown transport %q: use %q or %q", value, transportTLS, transportEHBP)
 }
 
 func listenerGuardAddress(configuredAddr, listenAddr string) string {
@@ -337,7 +343,6 @@ func decodeConsumedAll(dec *json.Decoder) bool {
 
 type upstream struct {
 	host         string
-	pin          tinfoil.Pin
 	transport    http.RoundTripper
 	verification func() *verificationSummary
 }
@@ -351,41 +356,37 @@ type upstream struct {
 // response bodies are sealed to the attested HPKE key, and the SDK retries
 // once after a key rotation, which relies on request bodies being replayable
 // (see setReplayableBody).
-func buildUpstream(requestedEnclave string, requestedPin tinfoil.Pin, config []byte, mode tinfoil.TransportMode, cacheSecret string) (*upstream, error) {
+func buildUpstream(requestedEnclave string, requestedPin pin, config []byte, mode tinfoil.Transport, cacheSecret string) (*upstream, error) {
 	ctx := context.Background()
 	if config != nil || selectsEnclave(requestedEnclave, requestedPin) {
-		options := &tinfoil.EnclaveOptions{
-			TransportMode:   mode,
-			UserCacheSecret: cacheSecret,
+		// The config bytes are the whole expectation; a router pin would reject them.
+		var trust tinfoil.Trust = tinfoil.EmbeddedConfig{Bytes: config}
+		if config == nil {
+			trust = enclaveTrust(requestedPin)
 		}
-		pin := enclavePin(requestedPin)
-		if config != nil {
-			verifier, err := verify.NewVerifier(verify.WithEmbeddedReferences(verify.EmbeddedReferences{
-				Config: &verify.EmbeddedConfig{Bytes: config},
-			}))
-			if err != nil {
-				return nil, fmt.Errorf("--config: %w", err)
-			}
-			options.Verifier = verifier
-			// The config bytes are the whole expectation; a router pin would reject them.
-			pin = tinfoil.Pin{}
-		}
-		client, err := tinfoil.NewEnclaveHTTPClient(ctx, requestedEnclave, pin, options)
+		client, err := tinfoil.NewEnclaveHTTPClient(ctx, requestedEnclave, trust, &tinfoil.EnclaveOptions{Transport: mode})
 		if err != nil {
 			return nil, err
+		}
+		transport := client.Transport
+		if cacheSecret != "" {
+			// An enclave client never adds the secret itself. The wrapper adds
+			// it before the client seals the body or sends it over the pinned
+			// connection. An empty secret would make the SDK pick a random one,
+			// so it is left out, as it always has been.
+			transport = tinfoil.NewCacheSecretTransport(transport, cacheSecret)
 		}
 		host := client.Enclave()
 		return &upstream{
 			host:      host,
-			pin:       client.Pin(),
-			transport: upstreamTransport(client.Transport, mode),
+			transport: upstreamTransport(transport, mode),
 			verification: func() *verificationSummary {
-				return newVerificationSummary(host, client.Current())
+				return newVerificationSummary(host, client.CurrentVerification())
 			},
 		}, nil
 	}
 	client, err := tinfoil.NewRouterHTTPClient(ctx, &tinfoil.RouterOptions{
-		TransportMode:   mode,
+		Transport:       mode,
 		UserCacheSecret: cacheSecret,
 	})
 	if err != nil {
@@ -394,18 +395,17 @@ func buildUpstream(requestedEnclave string, requestedPin tinfoil.Pin, config []b
 	host := client.Enclave()
 	return &upstream{
 		host:      host,
-		pin:       client.Pin(),
 		transport: upstreamTransport(client.Transport, mode),
 		verification: func() *verificationSummary {
-			return newVerificationSummary(host, client.Current())
+			return newVerificationSummary(host, client.CurrentVerification())
 		},
 	}, nil
 }
 
-// readEnclaveConfig loads the config file an enclave must run exactly. It names
+// readEnclaveConfig loads the JSON config file an enclave must run exactly. It names
 // no enclave of its own, so it needs --host, and it is the whole expectation, so
 // it excludes --repo and --project.
-func readEnclaveConfig(path string, set bool, requestedEnclave string, requestedPin tinfoil.Pin) ([]byte, error) {
+func readEnclaveConfig(path string, set bool, requestedEnclave string, requestedPin pin) ([]byte, error) {
 	if !set {
 		return nil, nil
 	}
@@ -415,7 +415,7 @@ func readEnclaveConfig(path string, set bool, requestedEnclave string, requested
 	if requestedEnclave == "" {
 		return nil, errors.New("--config requires --host")
 	}
-	if requestedPin != (tinfoil.Pin{}) {
+	if requestedPin != (pin{}) {
 		return nil, errors.New("--config cannot be combined with --repo or --project")
 	}
 	config, err := os.ReadFile(path)
@@ -425,35 +425,52 @@ func readEnclaveConfig(path string, set bool, requestedEnclave string, requested
 	if len(config) == 0 {
 		return nil, fmt.Errorf("--config %s is empty", path)
 	}
+	// The SDK reads enclave configs only as JSON. Checking here reports a
+	// YAML file before any network I/O instead of as a failed attestation.
+	if !json.Valid(config) {
+		return nil, fmt.Errorf("--config %s is not JSON: enclave configs are JSON", path)
+	}
 	return config, nil
 }
 
 // selectsEnclave reports whether the flags name a specific enclave instead of
 // the router the SDK discovers. Naming only the router's own repository still
 // selects the discovered router.
-func selectsEnclave(requestedEnclave string, requestedPin tinfoil.Pin) bool {
+func selectsEnclave(requestedEnclave string, requestedPin pin) bool {
 	if requestedEnclave != "" || requestedPin.Project != "" {
 		return true
 	}
 	return requestedPin.Repo != "" && requestedPin.Repo != defaultEnclaveRepo
 }
 
-// enclavePin is the pin a specific enclave is verified against. Repo names a
-// GitHub repository and Project a config registry project; neither stands in
-// for the other.
-func enclavePin(requestedPin tinfoil.Pin) tinfoil.Pin {
-	if requestedPin != (tinfoil.Pin{}) {
-		return requestedPin
+// pin is what --repo and --project name: Repo a GitHub repository and Project
+// a config registry project. Neither stands in for the other.
+type pin struct {
+	Repo    string
+	Project string
+}
+
+// enclaveTrust is the trust a specific enclave is verified under: a GitHub
+// release of Repo, a registry config of Project, or either one when both are
+// set.
+func enclaveTrust(requestedPin pin) tinfoil.Trust {
+	switch {
+	case requestedPin.Repo != "" && requestedPin.Project != "":
+		return tinfoil.EitherPin{Repo: requestedPin.Repo, Project: requestedPin.Project}
+	case requestedPin.Repo != "":
+		return tinfoil.RepoPin{Repo: requestedPin.Repo}
+	case requestedPin.Project != "":
+		return tinfoil.ProjectPin{Project: requestedPin.Project}
 	}
 	// Tinfoil owns the router's name in both namespaces.
-	return tinfoil.Pin{Repo: defaultEnclaveRepo, Project: defaultEnclaveRepo}
+	return tinfoil.EitherPin{Repo: defaultEnclaveRepo, Project: defaultEnclaveRepo}
 }
 
 // upstreamTransport adds the proxy's own checks around the SDK transport. TLS
 // mode authenticates every response on the pinned connection; EHBP mode needs
 // the guard for the responses the protocol leaves unauthenticated.
-func upstreamTransport(transport http.RoundTripper, mode tinfoil.TransportMode) http.RoundTripper {
-	if mode == tinfoil.TransportModeEHBP {
+func upstreamTransport(transport http.RoundTripper, mode tinfoil.Transport) http.RoundTripper {
+	if _, ehbp := mode.(tinfoil.EHBP); ehbp {
 		return &sealedResponseGuard{transport: transport}
 	}
 	return transport
