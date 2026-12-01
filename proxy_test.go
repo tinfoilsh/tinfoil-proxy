@@ -1292,12 +1292,16 @@ func (r *recordingRoundTripper) RoundTrip(_ *http.Request) (*http.Response, erro
 	}, nil
 }
 
-func TestReadEnclaveConfigRequiresHostAndExcludesPins(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "tinfoil-config.yml")
-	if err := os.WriteFile(path, []byte("cvm-version: test\n"), 0o600); err != nil {
+func TestReadEnclaveConfigRequiresHostJSONAndNoPins(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "tinfoil-config.json")
+	if err := os.WriteFile(path, []byte(`{"cvm-version": "test"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	empty := filepath.Join(t.TempDir(), "empty.yml")
+	yaml := filepath.Join(t.TempDir(), "tinfoil-config.yml")
+	if err := os.WriteFile(yaml, []byte("cvm-version: test\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	empty := filepath.Join(t.TempDir(), "empty.json")
 	if err := os.WriteFile(empty, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -1312,12 +1316,13 @@ func TestReadEnclaveConfigRequiresHostAndExcludesPins(t *testing.T) {
 	}{
 		{name: "unset", unset: true, host: "enclave.example.com"},
 		{name: "set but empty", host: "enclave.example.com", wantErr: true},
-		{name: "with host", path: path, host: "enclave.example.com", want: "cvm-version: test\n"},
+		{name: "with host", path: path, host: "enclave.example.com", want: `{"cvm-version": "test"}`},
 		{name: "without host", path: path, wantErr: true},
 		{name: "with repo", path: path, host: "enclave.example.com", pin: pin{Repo: "example/model"}, wantErr: true},
 		{name: "with project", path: path, host: "enclave.example.com", pin: pin{Project: "example/model"}, wantErr: true},
-		{name: "missing file", path: filepath.Join(t.TempDir(), "missing.yml"), host: "enclave.example.com", wantErr: true},
+		{name: "missing file", path: filepath.Join(t.TempDir(), "missing.json"), host: "enclave.example.com", wantErr: true},
 		{name: "empty file", path: empty, host: "enclave.example.com", wantErr: true},
+		{name: "yaml file", path: yaml, host: "enclave.example.com", wantErr: true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

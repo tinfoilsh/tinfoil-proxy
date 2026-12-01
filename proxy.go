@@ -402,7 +402,7 @@ func buildUpstream(requestedEnclave string, requestedPin pin, config []byte, mod
 	}, nil
 }
 
-// readEnclaveConfig loads the config file an enclave must run exactly. It names
+// readEnclaveConfig loads the JSON config file an enclave must run exactly. It names
 // no enclave of its own, so it needs --host, and it is the whole expectation, so
 // it excludes --repo and --project.
 func readEnclaveConfig(path string, set bool, requestedEnclave string, requestedPin pin) ([]byte, error) {
@@ -424,6 +424,11 @@ func readEnclaveConfig(path string, set bool, requestedEnclave string, requested
 	}
 	if len(config) == 0 {
 		return nil, fmt.Errorf("--config %s is empty", path)
+	}
+	// The SDK reads enclave configs only as JSON. Checking here reports a
+	// YAML file before any network I/O instead of as a failed attestation.
+	if !json.Valid(config) {
+		return nil, fmt.Errorf("--config %s is not JSON: enclave configs are JSON", path)
 	}
 	return config, nil
 }
