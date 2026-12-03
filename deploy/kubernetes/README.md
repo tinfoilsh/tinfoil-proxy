@@ -9,7 +9,7 @@ This needs a gateway whose pod spec accepts an extra container. In an AI gateway
 Requirements:
 
 - HTTPS egress from the proxy to `atc.tinfoil.sh`, `inference.tinfoil.sh`, and the Tinfoil routers (for example `router-0.tinfoil.sh`).
-- A proxy release that serves `/healthz` (any release after `0.3.0-rc.5`).
+- A proxy release that serves `/healthz` (`v0.3.0` or later).
 - If the cluster's egress intercepts TLS, add `--transport ehbp` to the proxy arguments. See the main README for what that mode leaves unprotected.
 
 ## 1. Add the container to the gateway pod
@@ -20,7 +20,7 @@ Add this to the gateway's pod spec, usually through its chart's `initContainers`
 initContainers:
   - name: tinfoil-proxy
     # Pin the digest from the release attestation in production.
-    image: ghcr.io/tinfoilsh/tinfoil-proxy:<version>
+    image: ghcr.io/tinfoilsh/tinfoil-proxy:v0.3.0
     # A native sidecar: starts before the gateway and stops after it.
     restartPolicy: Always
     args: ["--bind", "127.0.0.1", "--port", "3301", "--log-format", "json"]
