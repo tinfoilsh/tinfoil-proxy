@@ -2,7 +2,7 @@
 
 # Builder and runtime images are digest-pinned; refresh both digests
 # together on any toolchain or base-image bump.
-FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS build
+FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine@sha256:5f45016684b61f62471a0fb44e9f5db16a4583df2cd2897c8e601123415c124d AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
@@ -13,7 +13,7 @@ RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
 
 # The apk version constraint is the check: an unsatisfiable constraint fails
 # the build, so a stale trust store cannot ship silently.
-FROM alpine:3.24@sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6
+FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
 RUN apk add --no-cache 'ca-certificates>=20261020-r0'
 COPY --from=build /tinfoil-proxy /usr/bin/tinfoil-proxy
 # Run unprivileged. The numeric ID has no passwd entry or home directory, so
