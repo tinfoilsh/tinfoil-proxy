@@ -1,0 +1,5 @@
+name: tinfoil-max
+kind: model-provider
+version: 1.0.0
+author: Tinfoil
+description: Use your Tinfoil Max allowance through the local Tinfoil Proxy.
