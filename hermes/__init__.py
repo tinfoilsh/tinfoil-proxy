@@ -73,5 +73,10 @@ register_provider(
         registry_auth_type="api_key",
         env_vars=("TINFOIL_MAX_ACCESS_TOKEN",),
         fallback_models=("gpt-oss-120b",),
+        # The access token lives 15 minutes and Hermes checks a pool row's
+        # expiry only when it selects the credential (session/turn start):
+        # refresh once 10 minutes or less remain, so a turn never starts on a
+        # token that dies a few seconds into it.
+        proactive_refresh_margin_seconds=600,
     )
 )
