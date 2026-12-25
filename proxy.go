@@ -160,7 +160,7 @@ func runProxy(cmd *cobra.Command, args []string) error {
 
 	proxy := newReverseProxy(reloading, tokens)
 	var proxyHandler http.Handler = proxy
-	if isDefaultRouterTarget(config, requestedPin) {
+	if isDefaultRouterTarget(requestedEnclave, config, requestedPin) {
 		if authCfg, err := defaultOAuthConfig(); err != nil {
 			log.WithError(err).Debug("OAuth subscription auth unavailable")
 		} else {

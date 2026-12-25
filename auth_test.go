@@ -724,6 +724,7 @@ func TestProxyOAuthAuthInjectionBehavior(t *testing.T) {
 func TestIsDefaultRouterTarget(t *testing.T) {
 	cases := []struct {
 		name   string
+		host   string
 		config []byte
 		pin    pin
 		want   bool
@@ -731,13 +732,14 @@ func TestIsDefaultRouterTarget(t *testing.T) {
 		{name: "default flags", want: true},
 		{name: "explicit router repo", pin: pin{Repo: defaultEnclaveRepo}, want: true},
 		{name: "explicit router project", pin: pin{Project: defaultEnclaveRepo}, want: true},
+		{name: "custom host disables oauth", host: "custom-enclave.example.com", want: false},
 		{name: "custom config disables oauth", config: []byte(`{"cvm-version":"1"}`), want: false},
 		{name: "custom repo disables oauth", pin: pin{Repo: "example/other"}, want: false},
 		{name: "custom project disables oauth", pin: pin{Project: "example/other"}, want: false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := isDefaultRouterTarget(tc.config, tc.pin); got != tc.want {
+			if got := isDefaultRouterTarget(tc.host, tc.config, tc.pin); got != tc.want {
 				t.Fatalf("isDefaultRouterTarget = %v, want %v", got, tc.want)
 			}
 		})

@@ -835,8 +835,8 @@ func isExplicitTinfoilAuthHeader(authHeader string) bool {
 	return isThreeSegmentJWT(token)
 }
 
-func isDefaultRouterTarget(config []byte, requestedPin pin) bool {
-	if config != nil {
+func isDefaultRouterTarget(requestedEnclave string, config []byte, requestedPin pin) bool {
+	if requestedEnclave != "" || config != nil {
 		return false
 	}
 	if requestedPin.Repo != "" && requestedPin.Repo != defaultEnclaveRepo {
