@@ -66,6 +66,7 @@ func init() {
 	rootCmd.Flags().BoolVarP(&trace, "trace", "t", false, "Trace output")
 	rootCmd.Flags().BoolVar(&handshake, "handshake", false, "Emit a ready line on stdout and wait for a go signal on stdin before serving (used by the Tinfoil Proxy app)")
 	_ = rootCmd.Flags().MarkHidden("handshake")
+	registerAuthCommands(rootCmd)
 }
 
 func main() {
