@@ -66,7 +66,7 @@ function binaryFileName(): string {
   return process.platform === 'win32' ? 'tinfoil-proxy.exe' : 'tinfoil-proxy'
 }
 
-function locateBinary(): string {
+export function locateBinary(): string {
   const name = binaryFileName()
   const candidates: string[] = []
   if (app.isPackaged) {

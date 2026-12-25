@@ -1,5 +1,6 @@
 import { clipboard, ipcMain, shell, type IpcMainInvokeEvent } from 'electron'
 
+import { refreshAuthStatus, signIn, signOut } from './auth.js'
 import { loadConfig, saveConfig, sanitizeAllowedHosts } from './config.js'
 import { PROXY_DEFAULT_PORT } from './constants.js'
 import { applyLaunchAtLogin, isLaunchAtLoginSupported } from './login-item.js'
@@ -23,6 +24,7 @@ function snapshotForRenderer(state: TrayState) {
   return {
     endpoint,
     proxy: state.proxy,
+    auth: state.auth,
     launchAtLogin: state.launchAtLogin,
     launchAtLoginSupported: isLaunchAtLoginSupported(),
     lastError: state.lastError
@@ -39,6 +41,19 @@ function clampPort(value: unknown): number | null {
 export function registerIpc(): void {
   ipcMain.handle('tray:getState', (event) => {
     if (!isFromPopup(event)) return null
+    void refreshAuthStatus()
+    return snapshotForRenderer(stateStore.get())
+  })
+
+  ipcMain.handle('tray:signIn', async (event) => {
+    if (!isFromPopup(event)) return null
+    await signIn()
+    return snapshotForRenderer(stateStore.get())
+  })
+
+  ipcMain.handle('tray:signOut', async (event) => {
+    if (!isFromPopup(event)) return null
+    await signOut()
     return snapshotForRenderer(stateStore.get())
   })
 

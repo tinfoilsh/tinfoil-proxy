@@ -16,9 +16,16 @@ export interface ProxySnapshot {
   lastError?: string
 }
 
+export interface AuthSnapshot {
+  signedIn: boolean
+  signingIn?: boolean
+  error?: string
+}
+
 export interface TrayStateSnapshot {
   endpoint?: string
   proxy: ProxySnapshot
+  auth: AuthSnapshot
   launchAtLogin: boolean
   launchAtLoginSupported: boolean
   lastError?: string
@@ -26,6 +33,8 @@ export interface TrayStateSnapshot {
 
 const api = {
   getState: (): Promise<TrayStateSnapshot> => ipcRenderer.invoke('tray:getState'),
+  signIn: (): Promise<TrayStateSnapshot> => ipcRenderer.invoke('tray:signIn'),
+  signOut: (): Promise<TrayStateSnapshot> => ipcRenderer.invoke('tray:signOut'),
   copyEndpoint: (): Promise<string | null> => ipcRenderer.invoke('tray:copyEndpoint'),
   openVerificationDocument: (): Promise<boolean> =>
     ipcRenderer.invoke('tray:openVerificationDocument'),

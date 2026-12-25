@@ -159,6 +159,14 @@ func runProxy(cmd *cobra.Command, args []string) error {
 	}
 
 	proxy := newReverseProxy(reloading, tokens)
+	var proxyHandler http.Handler = proxy
+	if isDefaultRouterTarget(requestedEnclave, config, requestedPin) {
+		if authCfg, err := defaultOAuthConfig(); err != nil {
+			log.WithError(err).Debug("OAuth subscription auth unavailable")
+		} else {
+			proxyHandler = withOAuthInjection(newOAuthManager(authCfg), proxy)
+		}
+	}
 
 	addr := bindAddress()
 	listener, err := net.Listen("tcp", addr)
@@ -178,9 +186,7 @@ func runProxy(cmd *cobra.Command, args []string) error {
 	mux.Handle(verificationPath, verificationDocumentHandler(reloading))
 	var draining atomic.Bool
 	mux.Handle(healthzPath, healthzHandler(reloading, &draining))
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		proxy.ServeHTTP(w, r)
-	})
+	mux.Handle("/", proxyHandler)
 
 	if handshake {
 		verification := reloading.verification()
