@@ -1,4 +1,4 @@
-"""Hermes Agent provider for Tinfoil Max through the local Tinfoil Proxy."""
+"""Hermes Agent provider for Tinfoil Pro through the local Tinfoil Proxy."""
 
 import httpx
 from hermes_cli.auth_oauth_pkce_plugin import (
@@ -11,7 +11,7 @@ from providers.base import ProviderProfile
 
 PROXY_URL = "http://127.0.0.1:3301/v1"
 CATALOG_TIMEOUT = 8.0
-DISPLAY_NAME = "Tinfoil Max"
+DISPLAY_NAME = "Tinfoil Pro"
 PROVIDER = "tinfoil-max"
 CHAT_TYPE = "chat"
 OAUTH = OAuthPKCEConfig(
@@ -63,7 +63,7 @@ register_provider(
     TinfoilMax(
         name=PROVIDER,
         display_name=DISPLAY_NAME,
-        description="Share your personal Chat allowance through the local Tinfoil Proxy.",
+        description="Use your Tinfoil Pro or Ultra subscription through the local Tinfoil Proxy.",
         base_url=PROXY_URL,
         strict_client=True,
         auth_type="oauth_external",
