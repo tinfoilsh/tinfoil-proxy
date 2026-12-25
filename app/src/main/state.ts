@@ -16,8 +16,15 @@ export interface ProxyState {
   lastError?: string
 }
 
+export interface AuthState {
+  signedIn: boolean
+  signingIn?: boolean
+  error?: string
+}
+
 export interface TrayState {
   proxy: ProxyState
+  auth: AuthState
   launchAtLogin: boolean
   lastError?: string
 }
@@ -57,6 +64,9 @@ export const stateStore = new StateStore({
     allowedHosts: [],
     upstreamedTokens: 0,
     downstreamedTokens: 0
+  },
+  auth: {
+    signedIn: false
   },
   launchAtLogin: true
 })

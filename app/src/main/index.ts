@@ -1,5 +1,6 @@
 import { app } from 'electron'
 
+import { cancelSignIn, refreshAuthStatus } from './auth.js'
 import { loadConfig } from './config.js'
 import { registerIpc } from './ipc.js'
 import { applyLaunchAtLogin } from './login-item.js'
@@ -54,6 +55,8 @@ async function bootstrap(): Promise<void> {
 
   applyLaunchAtLogin(cfg.launchAtLogin)
 
+  await refreshAuthStatus()
+
   if (cfg.proxyEnabled) {
     await startProxy(cfg.port, cfg.allowedHosts)
   }
@@ -80,6 +83,7 @@ app.on('before-quit', (event) => {
   void (async () => {
     try {
       stopAutoUpdater()
+      cancelSignIn()
       await stopProxy()
     } catch (err) {
       console.error('cleanup failed during quit:', err)

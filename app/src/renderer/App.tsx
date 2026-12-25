@@ -236,6 +236,24 @@ export default function App() {
     await window.tinfoil.openVerificationDocument()
   }, [])
 
+  const [signingOut, setSigningOut] = useState(false)
+  const onSignIn = useCallback(async () => {
+    if (!state || state.auth.signingIn || signingOut) return
+    const updated = await window.tinfoil.signIn()
+    if (updated) setState(updated)
+  }, [signingOut, state])
+
+  const onSignOut = useCallback(async () => {
+    if (!state || signingOut) return
+    setSigningOut(true)
+    try {
+      const updated = await window.tinfoil.signOut()
+      if (updated) setState(updated)
+    } finally {
+      setSigningOut(false)
+    }
+  }, [signingOut, state])
+
   if (!state) {
     return (
       <div className={`shell compact ${isDark ? 'dark' : 'light'}`}>
@@ -399,6 +417,48 @@ export default function App() {
             </button>
           </div>
         )}
+
+        <div className="account-row">
+          {state.auth.signedIn ? (
+            <>
+              <div className="account-info">
+                <div className="account-signed-in">
+                  <span className="router-dot router-verified" />
+                  <span className="account-title">Signed in with Tinfoil</span>
+                </div>
+                {state.auth.error && <div className="account-error">{state.auth.error}</div>}
+              </div>
+              <button
+                type="button"
+                className="account-button"
+                onClick={() => {
+                  void onSignOut()
+                }}
+                disabled={signingOut}
+              >
+                {signingOut ? 'Signing out…' : 'Sign out'}
+              </button>
+            </>
+          ) : (
+            <>
+              <div className="account-info">
+                <div className="account-title">Sign in with Tinfoil</div>
+                <div className="account-sub">Use your Tinfoil Pro or Ultra subscription</div>
+                {state.auth.error && <div className="account-error">{state.auth.error}</div>}
+              </div>
+              <button
+                type="button"
+                className="account-button account-button-primary"
+                onClick={() => {
+                  void onSignIn()
+                }}
+                disabled={Boolean(state.auth.signingIn)}
+              >
+                {state.auth.signingIn ? 'Signing in…' : 'Sign in'}
+              </button>
+            </>
+          )}
+        </div>
 
         <div className="advanced">
           <button
