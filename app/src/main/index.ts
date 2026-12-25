@@ -12,6 +12,7 @@ import { startAutoUpdater, stopAutoUpdater } from './updater.js'
 
 app.commandLine.appendSwitch('password-store', 'basic')
 
+let quitting = false
 let cleanupCompleted = false
 
 if (process.platform === 'darwin') {
@@ -37,6 +38,7 @@ async function bootstrap(): Promise<void> {
   createTray()
 
   const cfg = await loadConfig()
+  if (quitting || cleanupCompleted) return
   stateStore.set({
     proxy: {
       enabled: cfg.proxyEnabled,
@@ -56,9 +58,11 @@ async function bootstrap(): Promise<void> {
   applyLaunchAtLogin(cfg.launchAtLogin)
 
   await refreshAuthStatus()
+  if (quitting || cleanupCompleted) return
 
   if (cfg.proxyEnabled) {
     await startProxy(cfg.port, cfg.allowedHosts)
+    if (quitting || cleanupCompleted) return
   }
 
   startAutoUpdater()
@@ -78,6 +82,7 @@ app.on('window-all-closed', () => {
 })
 
 app.on('before-quit', (event) => {
+  quitting = true
   if (cleanupCompleted) return
   event.preventDefault()
   void (async () => {

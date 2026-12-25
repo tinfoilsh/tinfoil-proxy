@@ -21,6 +21,8 @@ const authStatusSchema = z.object({
 let activeLoginProc: ChildProcess | undefined
 let activeLoginPromise: Promise<void> | undefined
 let loginCanceled = false
+let authGeneration = 0
+let signOutInFlight = 0
 
 function setAuthState(next: AuthState): void {
   const current = stateStore.get().auth
@@ -71,8 +73,12 @@ async function readAuthStatusFromCli(): Promise<{ signedIn: boolean }> {
 }
 
 export async function refreshAuthStatus(): Promise<void> {
+  if (activeLoginProc || activeLoginPromise || signOutInFlight > 0) {
+    return
+  }
+  const generation = authGeneration
   const status = await readAuthStatusFromCli()
-  if (activeLoginProc) {
+  if (generation !== authGeneration || activeLoginProc || activeLoginPromise || signOutInFlight > 0) {
     return
   }
   const current = stateStore.get().auth
@@ -84,8 +90,9 @@ export async function refreshAuthStatus(): Promise<void> {
 }
 
 export function cancelSignIn(): void {
-  if (!activeLoginProc) return
+  if (!activeLoginProc && !activeLoginPromise) return
   loginCanceled = true
+  if (!activeLoginProc) return
   try {
     activeLoginProc.kill('SIGTERM')
   } catch {
@@ -97,6 +104,8 @@ export async function signIn(): Promise<void> {
   if (activeLoginPromise) {
     return activeLoginPromise
   }
+
+  authGeneration++
 
   const binary = locateBinary()
   if (!existsSync(binary)) {
@@ -115,7 +124,7 @@ export async function signIn(): Promise<void> {
     error: undefined
   })
 
-  activeLoginPromise = new Promise<void>((resolve) => {
+  const loginPromise = new Promise<void>((resolve) => {
     const proc = spawn(binary, ['login'], {
       stdio: ['ignore', 'pipe', 'pipe'],
       env: { ...process.env }
@@ -135,19 +144,26 @@ export async function signIn(): Promise<void> {
       if (activeLoginProc === proc) {
         activeLoginProc = undefined
       }
-      activeLoginPromise = undefined
       void (async () => {
-        if (loginCanceled) {
+        try {
+          if (loginCanceled) {
+            return
+          }
+          const status = await readAuthStatusFromCli()
+          if (loginCanceled) {
+            return
+          }
+          setAuthState({
+            signedIn: status.signedIn,
+            signingIn: false,
+            error: status.signedIn ? undefined : errorMessage
+          })
+        } finally {
+          if (activeLoginPromise === loginPromise) {
+            activeLoginPromise = undefined
+          }
           resolve()
-          return
         }
-        const status = await readAuthStatusFromCli()
-        setAuthState({
-          signedIn: status.signedIn,
-          signingIn: false,
-          error: status.signedIn ? undefined : errorMessage
-        })
-        resolve()
       })()
     }
 
@@ -163,41 +179,53 @@ export async function signIn(): Promise<void> {
       }
     })
   })
+  activeLoginPromise = loginPromise
 
-  return activeLoginPromise
+  return loginPromise
 }
 
 export async function signOut(): Promise<void> {
-  cancelSignIn()
-  const binary = locateBinary()
-  if (!existsSync(binary)) {
-    setAuthState({
-      signedIn: false,
-      signingIn: false,
-      error: `Tinfoil proxy binary not found at ${binary}`
-    })
-    return
-  }
-
+  authGeneration++
+  signOutInFlight++
   try {
-    await execFileAsync(binary, ['logout'], {
-      timeout: AUTH_LOGOUT_TIMEOUT_MS,
-      env: { ...process.env }
-    })
-    const status = await readAuthStatusFromCli()
-    setAuthState({
-      signedIn: status.signedIn,
-      signingIn: false,
-      error: undefined
-    })
-  } catch (err) {
-    const message = err instanceof Error ? err.message : 'Could not sign out. Please try again.'
-    console.warn('[auth] failed to sign out:', err)
-    const status = await readAuthStatusFromCli()
-    setAuthState({
-      signedIn: status.signedIn,
-      signingIn: false,
-      error: message
-    })
+    const pendingLogin = activeLoginPromise
+    cancelSignIn()
+    if (pendingLogin) {
+      await pendingLogin
+    }
+
+    const binary = locateBinary()
+    if (!existsSync(binary)) {
+      setAuthState({
+        signedIn: false,
+        signingIn: false,
+        error: `Tinfoil proxy binary not found at ${binary}`
+      })
+      return
+    }
+
+    try {
+      await execFileAsync(binary, ['logout'], {
+        timeout: AUTH_LOGOUT_TIMEOUT_MS,
+        env: { ...process.env }
+      })
+      const status = await readAuthStatusFromCli()
+      setAuthState({
+        signedIn: status.signedIn,
+        signingIn: false,
+        error: undefined
+      })
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Could not sign out. Please try again.'
+      console.warn('[auth] failed to sign out:', err)
+      const status = await readAuthStatusFromCli()
+      setAuthState({
+        signedIn: status.signedIn,
+        signingIn: false,
+        error: message
+      })
+    }
+  } finally {
+    signOutInFlight--
   }
 }
