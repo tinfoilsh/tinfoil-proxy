@@ -1,4 +1,4 @@
-"""Run with the Hermes Agent Python environment: python test/hermes_max.py."""
+"""Run with the Hermes Agent Python environment: python test/hermes_subscription.py."""
 
 import base64
 import hashlib
@@ -16,12 +16,12 @@ from urllib.parse import parse_qs, urlsplit
 
 import httpx
 
-PROVIDER = "tinfoil-max"
+PROVIDER = "tinfoil-proxy"
 MODEL = "gpt-oss-120b"
 PROXY = "http://127.0.0.1:3301/v1"
 
 
-class HermesMaxTest(unittest.TestCase):
+class HermesSubscriptionTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         home = cls.enterClassContext(tempfile.TemporaryDirectory())
