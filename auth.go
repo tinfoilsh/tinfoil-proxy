@@ -28,6 +28,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/gofrs/flock"
 	log "github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
 )
@@ -38,6 +39,8 @@ const (
 	defaultOAuthTokenURL     = "https://api.tinfoil.sh/oauth/token"
 	defaultOAuthRevokeURL    = "https://api.tinfoil.sh/oauth/revoke"
 	oauthScopes              = "inference:api offline_access"
+	oauthBillingChoice       = "choose"
+	oauthBillingCredits      = "api_credits"
 	oauthCallbackPath        = "/oauth/callback"
 	oauthCallbackBindAddr    = "127.0.0.1:0"
 
@@ -47,6 +50,7 @@ const (
 	oauthAuthFileEnv     = "TINFOIL_PROXY_AUTH_FILE"
 	oauthAuthFileName    = "proxy_auth.json"
 	oauthTempFilePattern = ".proxy_auth.*.tmp"
+	oauthLockSuffix      = ".lock"
 
 	oauthRefreshMargin           = 2 * time.Minute
 	oauthLoginTimeout            = 5 * time.Minute
@@ -71,7 +75,8 @@ const (
 )
 
 var (
-	errNotSignedIn = errors.New("not signed in to Tinfoil")
+	errNotSignedIn     = errors.New("not signed in to Tinfoil")
+	errCreditKeyActive = errors.New("an API credit key is already connected; run `tinfoil-proxy logout` before signing in again")
 
 	statusJSONOutput bool
 )
@@ -85,6 +90,7 @@ type storedOAuthCredentials struct {
 }
 
 type oauthTokenResponse struct {
+	Billing      string `json:"billing"`
 	AccessToken  string `json:"access_token"`
 	RefreshToken string `json:"refresh_token"`
 	ExpiresIn    int64  `json:"expires_in"`
@@ -359,6 +365,7 @@ func buildAuthorizeURL(cfg *oauthConfig, redirectURI, state, challenge string) (
 	}
 	query := parsed.Query()
 	query.Set("response_type", "code")
+	query.Set("billing", oauthBillingChoice)
 	query.Set("client_id", cfg.ClientID)
 	query.Set("redirect_uri", redirectURI)
 	query.Set("scope", cfg.Scopes)
@@ -399,7 +406,37 @@ func writeCallbackHTML(w http.ResponseWriter, statusCode int, title, message str
 	_, _ = io.WriteString(w, renderOAuthCallbackHTML(title, message))
 }
 
+// The CLI and menu-bar app share a credential file. Lock a separate inode because saves replace the file.
+func lockOAuthCredentials(path string) (*flock.Flock, error) {
+	if err := os.MkdirAll(filepath.Dir(path), oauthDirPerm); err != nil {
+		return nil, err
+	}
+	lock := flock.New(path+oauthLockSuffix, flock.SetPermissions(oauthFilePerm))
+	if err := lock.Lock(); err != nil {
+		return nil, fmt.Errorf("locking Tinfoil credentials: %w", err)
+	}
+	return lock, nil
+}
+
+func checkLoginAvailable(cfg *oauthConfig) error {
+	current, _, err := loadOAuthCredentials(cfg.AuthFile)
+	if errors.Is(err, errNotSignedIn) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if strings.HasPrefix(current.AccessToken, tinfoilAPIKeyPrefixTK) &&
+		(current.ExpiresAt.IsZero() || cfg.now().Before(current.ExpiresAt)) {
+		return errCreditKeyActive
+	}
+	return nil
+}
+
 func runOAuthLogin(ctx context.Context, cfg *oauthConfig) error {
+	if err := checkLoginAvailable(cfg); err != nil {
+		return err
+	}
 	verifier, err := generateRandomToken()
 	if err != nil {
 		return fmt.Errorf("generating PKCE verifier: %w", err)
@@ -468,6 +505,16 @@ func runOAuthLogin(ctx context.Context, cfg *oauthConfig) error {
 			return
 		}
 
+		lock, err := lockOAuthCredentials(cfg.AuthFile)
+		if err == nil {
+			defer lock.Close()
+			err = checkLoginAvailable(cfg)
+		}
+		if err != nil {
+			writeCallbackHTML(w, http.StatusConflict, "Sign-in failed", "Check your Tinfoil Proxy sign-in and try again.")
+			finish(err)
+			return
+		}
 		creds, exchangeErr := exchangeAuthorizationCode(loginCtx, cfg, code, redirectURI, verifier)
 		if exchangeErr != nil {
 			writeCallbackHTML(w, http.StatusBadGateway, "Sign-in failed", "Could not complete sign-in with Tinfoil. Return to Tinfoil Proxy and try again.")
@@ -475,6 +522,11 @@ func runOAuthLogin(ctx context.Context, cfg *oauthConfig) error {
 			return
 		}
 		if saveErr := saveOAuthCredentials(cfg.AuthFile, creds); saveErr != nil {
+			if strings.HasPrefix(creds.AccessToken, tinfoilAPIKeyPrefixTK) {
+				if err := revokeOAuthToken(loginCtx, cfg, creds.AccessToken); err != nil {
+					saveErr = fmt.Errorf("%w; revoke the new key in the Tinfoil Dashboard", saveErr)
+				}
+			}
 			writeCallbackHTML(w, http.StatusInternalServerError, "Sign-in failed", "Could not save credentials locally.")
 			finish(saveErr)
 			return
@@ -525,6 +577,7 @@ func runOAuthLogin(ctx context.Context, cfg *oauthConfig) error {
 func exchangeAuthorizationCode(ctx context.Context, cfg *oauthConfig, code, redirectURI, verifier string) (*storedOAuthCredentials, error) {
 	form := url.Values{}
 	form.Set("grant_type", oauthGrantTypeAuthorizationCode)
+	form.Set("billing", oauthBillingChoice)
 	form.Set("client_id", cfg.ClientID)
 	form.Set("code", code)
 	form.Set("redirect_uri", redirectURI)
@@ -569,6 +622,13 @@ func requestOAuthToken(ctx context.Context, cfg *oauthConfig, form url.Values, p
 	}
 	if tokenResp.AccessToken == "" {
 		return nil, errors.New("OAuth token response missing access_token")
+	}
+	isKey := strings.HasPrefix(tokenResp.AccessToken, tinfoilAPIKeyPrefixTK)
+	if isKey || tokenResp.Billing == oauthBillingCredits {
+		if !isKey || tokenResp.Billing != oauthBillingCredits || tokenResp.RefreshToken != "" ||
+			previousRefreshToken != "" || tokenResp.ExpiresIn < 0 || !strings.EqualFold(tokenResp.TokenType, "Bearer") {
+			return nil, errors.New("invalid Tinfoil API credit grant")
+		}
 	}
 
 	refreshToken := tokenResp.RefreshToken
@@ -634,14 +694,25 @@ func parseResetTime(raw string) (time.Time, error) {
 }
 
 func runOAuthLogout(ctx context.Context, cfg *oauthConfig) error {
+	lock, err := lockOAuthCredentials(cfg.AuthFile)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
 	creds, _, err := loadOAuthCredentials(cfg.AuthFile)
 	if err != nil && !errors.Is(err, errNotSignedIn) {
 		log.WithError(err).Debug("could not read stored OAuth credentials before logout")
 	}
 
-	if creds != nil && creds.RefreshToken != "" && cfg.RevokeURL != "" {
-		if revokeErr := revokeRefreshToken(ctx, cfg, creds.RefreshToken); revokeErr != nil {
-			log.WithError(revokeErr).Warn("best-effort OAuth token revocation failed")
+	if creds != nil && cfg.RevokeURL != "" {
+		token := creds.RefreshToken
+		if token == "" && strings.HasPrefix(creds.AccessToken, tinfoilAPIKeyPrefixTK) {
+			token = creds.AccessToken
+		}
+		if token != "" {
+			if revokeErr := revokeOAuthToken(ctx, cfg, token); revokeErr != nil {
+				log.WithError(revokeErr).Warn("best-effort OAuth token revocation failed")
+			}
 		}
 	}
 
@@ -651,10 +722,10 @@ func runOAuthLogout(ctx context.Context, cfg *oauthConfig) error {
 	return nil
 }
 
-func revokeRefreshToken(ctx context.Context, cfg *oauthConfig, refreshToken string) error {
+func revokeOAuthToken(ctx context.Context, cfg *oauthConfig, token string) error {
 	form := url.Values{}
 	form.Set("client_id", cfg.ClientID)
-	form.Set("token", refreshToken)
+	form.Set("token", token)
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, cfg.RevokeURL, strings.NewReader(form.Encode()))
 	if err != nil {
@@ -705,6 +776,16 @@ func newOAuthManager(cfg *oauthConfig) *oauthManager {
 	return &oauthManager{cfg: cfg}
 }
 
+func (c *storedOAuthCredentials) usableWithoutRefresh(now time.Time) bool {
+	if c.AccessToken == "" {
+		return false
+	}
+	if c.RefreshToken == "" {
+		return c.ExpiresAt.IsZero() || now.Before(c.ExpiresAt)
+	}
+	return now.Add(oauthRefreshMargin).Before(c.ExpiresAt)
+}
+
 func (m *oauthManager) AccessToken(_ context.Context) (string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -712,14 +793,22 @@ func (m *oauthManager) AccessToken(_ context.Context) (string, error) {
 	if err := m.syncFromDiskLocked(); err != nil {
 		return "", err
 	}
+	if m.cached.usableWithoutRefresh(m.cfg.now()) {
+		return m.cached.AccessToken, nil
+	}
+	lock, err := lockOAuthCredentials(m.cfg.AuthFile)
+	if err != nil {
+		return "", err
+	}
+	defer lock.Close()
+	if err := m.syncFromDiskLocked(); err != nil {
+		return "", err
+	}
 	now := m.cfg.now()
-	if m.cached.AccessToken != "" && !m.cached.ExpiresAt.IsZero() && now.Add(oauthRefreshMargin).Before(m.cached.ExpiresAt) {
+	if m.cached.usableWithoutRefresh(now) {
 		return m.cached.AccessToken, nil
 	}
 	if m.cached.RefreshToken == "" {
-		if m.cached.AccessToken != "" && (m.cached.ExpiresAt.IsZero() || now.Before(m.cached.ExpiresAt)) {
-			return m.cached.AccessToken, nil
-		}
 		m.clearLocked()
 		return "", &oauthInvalidGrantError{Description: "stored access token expired without refresh token"}
 	}
@@ -930,7 +1019,7 @@ func commandContext(cmd *cobra.Command) context.Context {
 
 var loginCmd = &cobra.Command{
 	Use:          "login",
-	Short:        "Sign in to Tinfoil using your subscription",
+	Short:        "Sign in to Tinfoil with API credits or a subscription",
 	SilenceUsage: true,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		cfg, err := defaultOAuthConfig()

@@ -443,7 +443,7 @@ export default function App() {
             <>
               <div className="account-info">
                 <div className="account-title">Sign in with Tinfoil</div>
-                <div className="account-sub">Use your Tinfoil Pro or Ultra subscription</div>
+                <div className="account-sub">Use API credits or your subscription</div>
                 {state.auth.error && <div className="account-error">{state.auth.error}</div>}
               </div>
               <button

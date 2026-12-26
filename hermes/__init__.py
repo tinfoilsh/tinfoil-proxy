@@ -14,6 +14,7 @@ CATALOG_TIMEOUT = 8.0
 DISPLAY_NAME = "Tinfoil Proxy"
 PROVIDER = "tinfoil-proxy"
 CHAT_TYPE = "chat"
+BILLING_CHOICE = {"billing": "choose"}
 OAUTH = OAuthPKCEConfig(
     client_id="oauthc_tinfoil_hermes",
     authorize_url="https://dash.tinfoil.sh/oauth/authorize",
@@ -21,8 +22,25 @@ OAUTH = OAuthPKCEConfig(
     allowed_hosts=("api.tinfoil.sh",),
     redirect_path="/oauth/callback",
     scopes=("inference:api", "offline_access"),
+    extra_authorize_params=BILLING_CHOICE,
+    extra_token_params=BILLING_CHOICE,
     label=DISPLAY_NAME,
 )
+_pkce = pkce_auth_handler(OAUTH)
+
+
+def proxy_auth(action, args):
+    if action == "add":
+        from agent.credential_pool import load_pool
+        from hermes_cli.auth_constants import AuthError
+
+        if load_pool(PROVIDER).entries():
+            raise AuthError(
+                f"Run `hermes auth logout {PROVIDER}` before switching billing methods.",
+                provider=PROVIDER,
+                code="already_connected",
+            )
+    return _pkce(action, args)
 
 
 class TinfoilProxy(ProviderProfile):
@@ -63,11 +81,11 @@ register_provider(
     TinfoilProxy(
         name=PROVIDER,
         display_name=DISPLAY_NAME,
-        description="Use your Tinfoil Pro or Ultra subscription through the local Tinfoil Proxy.",
+        description="Use API credits or your subscription through the local Tinfoil Proxy.",
         base_url=PROXY_URL,
         strict_client=True,
         auth_type="oauth_external",
-        auth_handler=pkce_auth_handler(OAUTH),
+        auth_handler=proxy_auth,
         refresh_credential=pkce_refresh_credential(OAUTH),
         # An empty OAuth pool must stop resolution rather than fall through to OpenRouter.
         registry_auth_type="api_key",
