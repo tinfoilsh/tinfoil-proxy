@@ -233,6 +233,9 @@ func TestCreditGrantUsesAndRevokesTheDedicatedKey(t *testing.T) {
 	if got, err := newOAuthManager(cfg).AccessToken(t.Context()); err != nil || got != key {
 		t.Fatal("the proxy did not use the authorized API key")
 	}
+	if err := runOAuthLogin(t.Context(), cfg); !errors.Is(err, errCreditKeyActive) {
+		t.Fatal("a second login could replace the active credit key")
+	}
 	if err := runOAuthLogout(t.Context(), cfg); err != nil || !revoked.Load() {
 		t.Fatal("logout did not revoke the connected key")
 	}
@@ -400,6 +403,7 @@ func TestOAuthManagerProactiveRefreshRotationAndConcurrency(t *testing.T) {
 	})
 
 	const concurrency = 8
+	managers := []*oauthManager{mgr, newOAuthManager(mgr.cfg)}
 	var wg sync.WaitGroup
 	tokens := make([]string, concurrency)
 	errs := make([]error, concurrency)
@@ -407,7 +411,7 @@ func TestOAuthManagerProactiveRefreshRotationAndConcurrency(t *testing.T) {
 		wg.Add(1)
 		go func(idx int) {
 			defer wg.Done()
-			tokens[idx], errs[idx] = mgr.AccessToken(context.Background())
+			tokens[idx], errs[idx] = managers[idx%len(managers)].AccessToken(context.Background())
 		}(i)
 	}
 	wg.Wait()

@@ -3,6 +3,7 @@ module github.com/tinfoilsh/tinfoil-proxy
 go 1.27.5
 
 require (
+	github.com/gofrs/flock v0.13.2
 	github.com/sirupsen/logrus v1.9.4
 	github.com/spf13/cobra v1.10.2
 	github.com/tinfoilsh/encrypted-http-body-protocol v0.8.0

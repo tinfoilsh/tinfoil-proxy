@@ -28,6 +28,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/gofrs/flock"
 	log "github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
 )
@@ -49,6 +50,7 @@ const (
 	oauthAuthFileEnv     = "TINFOIL_PROXY_AUTH_FILE"
 	oauthAuthFileName    = "proxy_auth.json"
 	oauthTempFilePattern = ".proxy_auth.*.tmp"
+	oauthLockSuffix      = ".lock"
 
 	oauthRefreshMargin           = 2 * time.Minute
 	oauthLoginTimeout            = 5 * time.Minute
@@ -73,7 +75,8 @@ const (
 )
 
 var (
-	errNotSignedIn = errors.New("not signed in to Tinfoil")
+	errNotSignedIn     = errors.New("not signed in to Tinfoil")
+	errCreditKeyActive = errors.New("an API credit key is already connected; run `tinfoil-proxy logout` before signing in again")
 
 	statusJSONOutput bool
 )
@@ -403,7 +406,37 @@ func writeCallbackHTML(w http.ResponseWriter, statusCode int, title, message str
 	_, _ = io.WriteString(w, renderOAuthCallbackHTML(title, message))
 }
 
+// The CLI and menu-bar app share a credential file. Lock a separate inode because saves replace the file.
+func lockOAuthCredentials(path string) (*flock.Flock, error) {
+	if err := os.MkdirAll(filepath.Dir(path), oauthDirPerm); err != nil {
+		return nil, err
+	}
+	lock := flock.New(path+oauthLockSuffix, flock.SetPermissions(oauthFilePerm))
+	if err := lock.Lock(); err != nil {
+		return nil, fmt.Errorf("locking Tinfoil credentials: %w", err)
+	}
+	return lock, nil
+}
+
+func checkLoginAvailable(cfg *oauthConfig) error {
+	current, _, err := loadOAuthCredentials(cfg.AuthFile)
+	if errors.Is(err, errNotSignedIn) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if strings.HasPrefix(current.AccessToken, tinfoilAPIKeyPrefixTK) &&
+		(current.ExpiresAt.IsZero() || cfg.now().Before(current.ExpiresAt)) {
+		return errCreditKeyActive
+	}
+	return nil
+}
+
 func runOAuthLogin(ctx context.Context, cfg *oauthConfig) error {
+	if err := checkLoginAvailable(cfg); err != nil {
+		return err
+	}
 	verifier, err := generateRandomToken()
 	if err != nil {
 		return fmt.Errorf("generating PKCE verifier: %w", err)
@@ -472,6 +505,16 @@ func runOAuthLogin(ctx context.Context, cfg *oauthConfig) error {
 			return
 		}
 
+		lock, err := lockOAuthCredentials(cfg.AuthFile)
+		if err == nil {
+			defer lock.Close()
+			err = checkLoginAvailable(cfg)
+		}
+		if err != nil {
+			writeCallbackHTML(w, http.StatusConflict, "Sign-in failed", "Check your Tinfoil Proxy sign-in and try again.")
+			finish(err)
+			return
+		}
 		creds, exchangeErr := exchangeAuthorizationCode(loginCtx, cfg, code, redirectURI, verifier)
 		if exchangeErr != nil {
 			writeCallbackHTML(w, http.StatusBadGateway, "Sign-in failed", "Could not complete sign-in with Tinfoil. Return to Tinfoil Proxy and try again.")
@@ -479,6 +522,11 @@ func runOAuthLogin(ctx context.Context, cfg *oauthConfig) error {
 			return
 		}
 		if saveErr := saveOAuthCredentials(cfg.AuthFile, creds); saveErr != nil {
+			if strings.HasPrefix(creds.AccessToken, tinfoilAPIKeyPrefixTK) {
+				if err := revokeOAuthToken(loginCtx, cfg, creds.AccessToken); err != nil {
+					saveErr = fmt.Errorf("%w; revoke the new key in the Tinfoil Dashboard", saveErr)
+				}
+			}
 			writeCallbackHTML(w, http.StatusInternalServerError, "Sign-in failed", "Could not save credentials locally.")
 			finish(saveErr)
 			return
@@ -646,6 +694,11 @@ func parseResetTime(raw string) (time.Time, error) {
 }
 
 func runOAuthLogout(ctx context.Context, cfg *oauthConfig) error {
+	lock, err := lockOAuthCredentials(cfg.AuthFile)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
 	creds, _, err := loadOAuthCredentials(cfg.AuthFile)
 	if err != nil && !errors.Is(err, errNotSignedIn) {
 		log.WithError(err).Debug("could not read stored OAuth credentials before logout")
@@ -723,6 +776,16 @@ func newOAuthManager(cfg *oauthConfig) *oauthManager {
 	return &oauthManager{cfg: cfg}
 }
 
+func (c *storedOAuthCredentials) usableWithoutRefresh(now time.Time) bool {
+	if c.AccessToken == "" {
+		return false
+	}
+	if c.RefreshToken == "" {
+		return c.ExpiresAt.IsZero() || now.Before(c.ExpiresAt)
+	}
+	return now.Add(oauthRefreshMargin).Before(c.ExpiresAt)
+}
+
 func (m *oauthManager) AccessToken(_ context.Context) (string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -730,14 +793,22 @@ func (m *oauthManager) AccessToken(_ context.Context) (string, error) {
 	if err := m.syncFromDiskLocked(); err != nil {
 		return "", err
 	}
+	if m.cached.usableWithoutRefresh(m.cfg.now()) {
+		return m.cached.AccessToken, nil
+	}
+	lock, err := lockOAuthCredentials(m.cfg.AuthFile)
+	if err != nil {
+		return "", err
+	}
+	defer lock.Close()
+	if err := m.syncFromDiskLocked(); err != nil {
+		return "", err
+	}
 	now := m.cfg.now()
-	if m.cached.AccessToken != "" && !m.cached.ExpiresAt.IsZero() && now.Add(oauthRefreshMargin).Before(m.cached.ExpiresAt) {
+	if m.cached.usableWithoutRefresh(now) {
 		return m.cached.AccessToken, nil
 	}
 	if m.cached.RefreshToken == "" {
-		if m.cached.AccessToken != "" && (m.cached.ExpiresAt.IsZero() || now.Before(m.cached.ExpiresAt)) {
-			return m.cached.AccessToken, nil
-		}
 		m.clearLocked()
 		return "", &oauthInvalidGrantError{Description: "stored access token expired without refresh token"}
 	}
