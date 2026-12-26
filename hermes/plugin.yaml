@@ -1,5 +1,5 @@
 name: tinfoil-proxy
 kind: model-provider
-version: 2.0.0
+version: 2.0.1
 author: Tinfoil
-description: Use your Tinfoil Pro or Ultra subscription through the local Tinfoil Proxy.
+description: Use API credits or your subscription through the local Tinfoil Proxy.

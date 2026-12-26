@@ -38,6 +38,8 @@ const (
 	defaultOAuthTokenURL     = "https://api.tinfoil.sh/oauth/token"
 	defaultOAuthRevokeURL    = "https://api.tinfoil.sh/oauth/revoke"
 	oauthScopes              = "inference:api offline_access"
+	oauthBillingChoice       = "choose"
+	oauthBillingCredits      = "api_credits"
 	oauthCallbackPath        = "/oauth/callback"
 	oauthCallbackBindAddr    = "127.0.0.1:0"
 
@@ -85,6 +87,7 @@ type storedOAuthCredentials struct {
 }
 
 type oauthTokenResponse struct {
+	Billing      string `json:"billing"`
 	AccessToken  string `json:"access_token"`
 	RefreshToken string `json:"refresh_token"`
 	ExpiresIn    int64  `json:"expires_in"`
@@ -359,6 +362,7 @@ func buildAuthorizeURL(cfg *oauthConfig, redirectURI, state, challenge string) (
 	}
 	query := parsed.Query()
 	query.Set("response_type", "code")
+	query.Set("billing", oauthBillingChoice)
 	query.Set("client_id", cfg.ClientID)
 	query.Set("redirect_uri", redirectURI)
 	query.Set("scope", cfg.Scopes)
@@ -525,6 +529,7 @@ func runOAuthLogin(ctx context.Context, cfg *oauthConfig) error {
 func exchangeAuthorizationCode(ctx context.Context, cfg *oauthConfig, code, redirectURI, verifier string) (*storedOAuthCredentials, error) {
 	form := url.Values{}
 	form.Set("grant_type", oauthGrantTypeAuthorizationCode)
+	form.Set("billing", oauthBillingChoice)
 	form.Set("client_id", cfg.ClientID)
 	form.Set("code", code)
 	form.Set("redirect_uri", redirectURI)
@@ -569,6 +574,13 @@ func requestOAuthToken(ctx context.Context, cfg *oauthConfig, form url.Values, p
 	}
 	if tokenResp.AccessToken == "" {
 		return nil, errors.New("OAuth token response missing access_token")
+	}
+	isKey := strings.HasPrefix(tokenResp.AccessToken, tinfoilAPIKeyPrefixTK)
+	if isKey || tokenResp.Billing == oauthBillingCredits {
+		if !isKey || tokenResp.Billing != oauthBillingCredits || tokenResp.RefreshToken != "" ||
+			previousRefreshToken != "" || tokenResp.ExpiresIn < 0 || !strings.EqualFold(tokenResp.TokenType, "Bearer") {
+			return nil, errors.New("invalid Tinfoil API credit grant")
+		}
 	}
 
 	refreshToken := tokenResp.RefreshToken
@@ -639,9 +651,15 @@ func runOAuthLogout(ctx context.Context, cfg *oauthConfig) error {
 		log.WithError(err).Debug("could not read stored OAuth credentials before logout")
 	}
 
-	if creds != nil && creds.RefreshToken != "" && cfg.RevokeURL != "" {
-		if revokeErr := revokeRefreshToken(ctx, cfg, creds.RefreshToken); revokeErr != nil {
-			log.WithError(revokeErr).Warn("best-effort OAuth token revocation failed")
+	if creds != nil && cfg.RevokeURL != "" {
+		token := creds.RefreshToken
+		if token == "" && strings.HasPrefix(creds.AccessToken, tinfoilAPIKeyPrefixTK) {
+			token = creds.AccessToken
+		}
+		if token != "" {
+			if revokeErr := revokeOAuthToken(ctx, cfg, token); revokeErr != nil {
+				log.WithError(revokeErr).Warn("best-effort OAuth token revocation failed")
+			}
 		}
 	}
 
@@ -651,10 +669,10 @@ func runOAuthLogout(ctx context.Context, cfg *oauthConfig) error {
 	return nil
 }
 
-func revokeRefreshToken(ctx context.Context, cfg *oauthConfig, refreshToken string) error {
+func revokeOAuthToken(ctx context.Context, cfg *oauthConfig, token string) error {
 	form := url.Values{}
 	form.Set("client_id", cfg.ClientID)
-	form.Set("token", refreshToken)
+	form.Set("token", token)
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, cfg.RevokeURL, strings.NewReader(form.Encode()))
 	if err != nil {
@@ -930,7 +948,7 @@ func commandContext(cmd *cobra.Command) context.Context {
 
 var loginCmd = &cobra.Command{
 	Use:          "login",
-	Short:        "Sign in to Tinfoil using your subscription",
+	Short:        "Sign in to Tinfoil with API credits or a subscription",
 	SilenceUsage: true,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		cfg, err := defaultOAuthConfig()
