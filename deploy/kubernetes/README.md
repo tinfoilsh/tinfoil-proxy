@@ -20,7 +20,7 @@ Add this to the gateway's pod spec, usually through its chart's `initContainers`
 initContainers:
   - name: tinfoil-proxy
     # Pin the digest from the release attestation in production.
-    image: ghcr.io/tinfoilsh/tinfoil-proxy:0.3.1
+    image: ghcr.io/tinfoilsh/tinfoil-proxy:0.4.0
     # A native sidecar: starts before the gateway and stops after it.
     restartPolicy: Always
     args: ["--bind", "127.0.0.1", "--port", "3301", "--log-format", "json"]

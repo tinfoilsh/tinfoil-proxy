@@ -26,6 +26,8 @@ tinfoil-proxy
 
 Point any OpenAI-compatible client at `http://127.0.0.1:3301/v1`. Run `tinfoil-proxy --help` for all flags, and see the [CLI docs](https://docs.tinfoil.sh/local-proxy/cli) and the [coding agents guide](https://docs.tinfoil.sh/tutorials/coding-agents).
 
+To use your Tinfoil subscription on the default router, run `tinfoil-proxy login` and approve access in your browser. If your client requires an API key, enter `tinfoil`. A real API key overrides subscription billing for that request. Check your local sign-in status with `tinfoil-proxy status` or sign out with `tinfoil-proxy logout`.
+
 By default, the proxy selects and verifies a healthy Tinfoil router. Use `--host` to select a specific enclave, with `--repo` for the GitHub repository it must run a release of or `--project` for its config registry project. The two are separate namespaces; setting both accepts either. For an enclave whose config is never published, pass the config file itself, which must be JSON, with `--config` alongside `--host`; the proxy then accepts only an enclave running exactly those bytes:
 
 ```sh
