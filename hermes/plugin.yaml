@@ -1,5 +1,5 @@
-name: tinfoil-max
+name: tinfoil-proxy
 kind: model-provider
-version: 1.0.0
+version: 2.0.0
 author: Tinfoil
 description: Use your Tinfoil Pro or Ultra subscription through the local Tinfoil Proxy.

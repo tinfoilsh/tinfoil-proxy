@@ -1,4 +1,4 @@
-"""Hermes Agent provider for Tinfoil Pro through the local Tinfoil Proxy."""
+"""Hermes Agent provider for Tinfoil subscriptions through the local Tinfoil Proxy."""
 
 import httpx
 from hermes_cli.auth_oauth_pkce_plugin import (
@@ -11,8 +11,8 @@ from providers.base import ProviderProfile
 
 PROXY_URL = "http://127.0.0.1:3301/v1"
 CATALOG_TIMEOUT = 8.0
-DISPLAY_NAME = "Tinfoil Pro"
-PROVIDER = "tinfoil-max"
+DISPLAY_NAME = "Tinfoil Proxy"
+PROVIDER = "tinfoil-proxy"
 CHAT_TYPE = "chat"
 OAUTH = OAuthPKCEConfig(
     client_id="oauthc_tinfoil_hermes",
@@ -25,7 +25,7 @@ OAUTH = OAuthPKCEConfig(
 )
 
 
-class TinfoilMax(ProviderProfile):
+class TinfoilProxy(ProviderProfile):
     def get_hostname(self) -> str:
         # A loopback hostname alone cannot identify a provider.
         return ""
@@ -60,7 +60,7 @@ class TinfoilMax(ProviderProfile):
 
 
 register_provider(
-    TinfoilMax(
+    TinfoilProxy(
         name=PROVIDER,
         display_name=DISPLAY_NAME,
         description="Use your Tinfoil Pro or Ultra subscription through the local Tinfoil Proxy.",
@@ -71,7 +71,7 @@ register_provider(
         refresh_credential=pkce_refresh_credential(OAUTH),
         # An empty OAuth pool must stop resolution rather than fall through to OpenRouter.
         registry_auth_type="api_key",
-        env_vars=("TINFOIL_MAX_ACCESS_TOKEN",),
+        env_vars=("TINFOIL_PROXY_ACCESS_TOKEN",),
         fallback_models=("gpt-oss-120b",),
         # The access token lives 15 minutes and Hermes checks a pool row's
         # expiry only when it selects the credential (session/turn start):
