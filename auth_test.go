@@ -138,6 +138,9 @@ func TestOAuthLoginPKCEFlowAndAtomicPersistence(t *testing.T) {
 		t.Fatalf("expected authorize URL printed to stderr, got %q", stderrBuf.String())
 	}
 
+	if authorizeQ.Get("billing") != "choose" {
+		t.Fatal("login did not request a billing choice")
+	}
 	if authorizeQ.Get("response_type") != "code" {
 		t.Fatalf("expected response_type=code, got %q", authorizeQ.Get("response_type"))
 	}
@@ -198,6 +201,40 @@ func TestOAuthLoginPKCEFlowAndAtomicPersistence(t *testing.T) {
 	wantExpiry := now.Add(900 * time.Second)
 	if !loaded.ExpiresAt.Equal(wantExpiry) {
 		t.Fatalf("expected expires_at %v, got %v", wantExpiry, loaded.ExpiresAt)
+	}
+}
+
+func TestCreditGrantUsesAndRevokesTheDedicatedKey(t *testing.T) {
+	const key = "tk_test_agent_credit_grant"
+	var revoked atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/token":
+			if r.FormValue("grant_type") != "authorization_code" || r.FormValue("billing") != "choose" {
+				t.Error("unexpected credit exchange or refresh")
+			}
+			_ = json.NewEncoder(w).Encode(oauthTokenResponse{AccessToken: key, TokenType: "Bearer", Billing: "api_credits"})
+		case "/revoke":
+			revoked.Store(r.FormValue("token") == key && r.FormValue("client_id") == oauthClientID)
+		default:
+			t.Error("unexpected request")
+		}
+	}))
+	defer server.Close()
+	cfg := &oauthConfig{ClientID: oauthClientID, TokenURL: server.URL + "/token", RevokeURL: server.URL + "/revoke",
+		AuthFile: filepath.Join(t.TempDir(), "auth.json"), HTTPClient: server.Client()}
+	grant, err := exchangeAuthorizationCode(t.Context(), cfg, "code", "http://127.0.0.1/callback", "verifier")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := saveOAuthCredentials(cfg.AuthFile, grant); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := newOAuthManager(cfg).AccessToken(t.Context()); err != nil || got != key {
+		t.Fatal("the proxy did not use the authorized API key")
+	}
+	if err := runOAuthLogout(t.Context(), cfg); err != nil || !revoked.Load() {
+		t.Fatal("logout did not revoke the connected key")
 	}
 }
 

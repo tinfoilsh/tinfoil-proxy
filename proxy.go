@@ -162,7 +162,7 @@ func runProxy(cmd *cobra.Command, args []string) error {
 	var proxyHandler http.Handler = proxy
 	if isDefaultRouterTarget(requestedEnclave, config, requestedPin) {
 		if authCfg, err := defaultOAuthConfig(); err != nil {
-			log.WithError(err).Debug("OAuth subscription auth unavailable")
+			log.WithError(err).Debug("Tinfoil sign-in unavailable")
 		} else {
 			proxyHandler = withOAuthInjection(newOAuthManager(authCfg), proxy)
 		}
