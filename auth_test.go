@@ -762,6 +762,93 @@ func TestProxyOAuthAuthInjectionBehavior(t *testing.T) {
 	})
 }
 
+func TestProxyOAuthRefreshesAndReplaysOnTokenExpired401(t *testing.T) {
+	now := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
+	authFile := filepath.Join(t.TempDir(), "proxy_auth.json")
+	if err := saveOAuthCredentials(authFile, &storedOAuthCredentials{
+		AccessToken:  "eyJstale.payload.sig",
+		RefreshToken: "rt_active",
+		ExpiresAt:    now.Add(10 * time.Minute),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var refreshCalls atomic.Int32
+	tokenServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		refreshCalls.Add(1)
+		if err := r.ParseForm(); err != nil {
+			t.Errorf("parse form: %v", err)
+		}
+		if got := r.Form.Get("refresh_token"); got != "rt_active" {
+			t.Errorf("refresh_token = %q, want rt_active", got)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"access_token":  "eyJfresh.payload.sig",
+			"refresh_token": "rt_next",
+			"expires_in":    900,
+			"token_type":    "Bearer",
+		})
+	}))
+	defer tokenServer.Close()
+
+	mgr := newOAuthManager(&oauthConfig{
+		ClientID:   oauthClientID,
+		TokenURL:   tokenServer.URL,
+		AuthFile:   authFile,
+		HTTPClient: tokenServer.Client(),
+		Now:        func() time.Time { return now },
+	})
+
+	const payload = `{"model":"gpt-oss-120b","messages":[{"role":"user","content":"hi"}]}`
+	var seenAuth, seenBodies []string
+	reloading := newReloadingUpstream(&upstream{
+		host: "router.tinfoil.sh",
+		transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			raw, err := io.ReadAll(req.Body)
+			if err != nil {
+				return nil, err
+			}
+			seenAuth = append(seenAuth, req.Header.Get("Authorization"))
+			seenBodies = append(seenBodies, string(raw))
+			if len(seenAuth) == 1 {
+				return &http.Response{
+					StatusCode: http.StatusUnauthorized,
+					Header:     http.Header{"Content-Type": {"application/json"}, "X-Stale-Attempt": {"1"}},
+					Body:       io.NopCloser(strings.NewReader(`{"error":{"message":"Access token expired. Refresh your session and retry.","type":"authentication_error","code":"token_expired"}}`)),
+				}, nil
+			}
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": {"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"id":"ok"}`)),
+			}, nil
+		}),
+	}, nil)
+	handler := withOAuthInjection(mgr, newReverseProxy(reloading, nil))
+
+	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:3301/v1/chat/completions", strings.NewReader(payload))
+	req.Header.Set("Authorization", "Bearer tinfoil")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK || rec.Body.String() != `{"id":"ok"}` {
+		t.Fatalf("expected replayed 200 ok, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if rec.Header().Get("X-Stale-Attempt") != "" {
+		t.Fatalf("stale 401 header leaked into replayed response: %v", rec.Header())
+	}
+	if refreshCalls.Load() != 1 {
+		t.Fatalf("refreshCalls = %d, want 1", refreshCalls.Load())
+	}
+	if len(seenAuth) != 2 || seenAuth[0] != "Bearer eyJstale.payload.sig" || seenAuth[1] != "Bearer eyJfresh.payload.sig" {
+		t.Fatalf("seenAuth = %v", seenAuth)
+	}
+	if len(seenBodies) != 2 || seenBodies[0] != payload || seenBodies[1] != payload {
+		t.Fatalf("seenBodies = %v", seenBodies)
+	}
+}
+
 func TestIsDefaultRouterTarget(t *testing.T) {
 	cases := []struct {
 		name   string

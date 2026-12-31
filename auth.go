@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -65,6 +67,7 @@ const (
 	oauthGrantTypeRefreshToken      = "refresh_token"
 	oauthCodeChallengeMethodS256    = "S256"
 	oauthErrorInvalidGrant          = "invalid_grant"
+	oauthErrorTokenExpired          = "token_expired"
 
 	tinfoilAPIKeyPrefixTF = "tf_"
 	tinfoilAPIKeyPrefixTK = "tk_"
@@ -787,13 +790,25 @@ func (c *storedOAuthCredentials) usableWithoutRefresh(now time.Time) bool {
 }
 
 func (m *oauthManager) AccessToken(_ context.Context) (string, error) {
+	return m.accessToken("")
+}
+
+func (m *oauthManager) RefreshRejectedToken(rejected string) (string, error) {
+	return m.accessToken(rejected)
+}
+
+func (m *oauthManager) accessToken(rejected string) (string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+
+	usable := func(now time.Time) bool {
+		return m.cached.usableWithoutRefresh(now) && (rejected == "" || m.cached.AccessToken != rejected)
+	}
 
 	if err := m.syncFromDiskLocked(); err != nil {
 		return "", err
 	}
-	if m.cached.usableWithoutRefresh(m.cfg.now()) {
+	if usable(m.cfg.now()) {
 		return m.cached.AccessToken, nil
 	}
 	lock, err := lockOAuthCredentials(m.cfg.AuthFile)
@@ -805,7 +820,7 @@ func (m *oauthManager) AccessToken(_ context.Context) (string, error) {
 		return "", err
 	}
 	now := m.cfg.now()
-	if m.cached.usableWithoutRefresh(now) {
+	if usable(now) {
 		return m.cached.AccessToken, nil
 	}
 	if m.cached.RefreshToken == "" {
@@ -829,7 +844,7 @@ func (m *oauthManager) AccessToken(_ context.Context) (string, error) {
 		if errors.As(err, &rateLimited) {
 			return "", err
 		}
-		if m.cached.AccessToken != "" && !m.cached.ExpiresAt.IsZero() && now.Before(m.cached.ExpiresAt) {
+		if rejected == "" && m.cached.AccessToken != "" && !m.cached.ExpiresAt.IsZero() && now.Before(m.cached.ExpiresAt) {
 			log.WithError(err).Warn("proactive OAuth refresh failed; reusing unexpired access token")
 			return m.cached.AccessToken, nil
 		}
@@ -937,6 +952,125 @@ func isDefaultRouterTarget(requestedEnclave string, config []byte, requestedPin 
 	return true
 }
 
+type unauthorizedCaptureWriter struct {
+	http.ResponseWriter
+	header       http.Header
+	body         bytes.Buffer
+	status       int
+	wroteHeader  bool
+	passthrough  bool
+	bodyOverflow bool
+}
+
+func newUnauthorizedCaptureWriter(w http.ResponseWriter) *unauthorizedCaptureWriter {
+	return &unauthorizedCaptureWriter{ResponseWriter: w, header: make(http.Header)}
+}
+
+func (w *unauthorizedCaptureWriter) Header() http.Header {
+	if w.passthrough {
+		return w.ResponseWriter.Header()
+	}
+	return w.header
+}
+
+func (w *unauthorizedCaptureWriter) WriteHeader(statusCode int) {
+	if w.wroteHeader {
+		return
+	}
+	w.wroteHeader = true
+	w.status = statusCode
+	if statusCode == http.StatusUnauthorized {
+		return
+	}
+	w.passthrough = true
+	copyHeaders(w.ResponseWriter.Header(), w.header)
+	w.ResponseWriter.WriteHeader(statusCode)
+}
+
+func (w *unauthorizedCaptureWriter) Write(p []byte) (int, error) {
+	if !w.wroteHeader {
+		w.WriteHeader(http.StatusOK)
+	}
+	if w.passthrough {
+		return w.ResponseWriter.Write(p)
+	}
+	if w.body.Len()+len(p) > oauthMaxErrorBodyBytes {
+		w.bodyOverflow = true
+		w.passthrough = true
+		copyHeaders(w.ResponseWriter.Header(), w.header)
+		w.ResponseWriter.WriteHeader(w.status)
+		if w.body.Len() > 0 {
+			if _, err := w.ResponseWriter.Write(w.body.Bytes()); err != nil {
+				return 0, err
+			}
+			w.body.Reset()
+		}
+		return w.ResponseWriter.Write(p)
+	}
+	return w.body.Write(p)
+}
+
+func (w *unauthorizedCaptureWriter) Flush() {
+	if w.passthrough {
+		if flusher, ok := w.ResponseWriter.(http.Flusher); ok {
+			flusher.Flush()
+		}
+	}
+}
+
+func (w *unauthorizedCaptureWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	hijacker, ok := w.ResponseWriter.(http.Hijacker)
+	if !ok {
+		return nil, nil, errors.New("hijacking not supported")
+	}
+	w.passthrough = true
+	return hijacker.Hijack()
+}
+
+func (w *unauthorizedCaptureWriter) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
+}
+
+func (w *unauthorizedCaptureWriter) isTokenExpired() bool {
+	if !w.wroteHeader || w.status != http.StatusUnauthorized || w.passthrough || w.bodyOverflow {
+		return false
+	}
+	var envelope openAIErrorEnvelope
+	return json.Unmarshal(w.body.Bytes(), &envelope) == nil && envelope.Error.Code == oauthErrorTokenExpired
+}
+
+func (w *unauthorizedCaptureWriter) flushCaptured() {
+	if !w.wroteHeader || w.passthrough {
+		return
+	}
+	copyHeaders(w.ResponseWriter.Header(), w.header)
+	w.ResponseWriter.WriteHeader(w.status)
+	_, _ = w.ResponseWriter.Write(w.body.Bytes())
+}
+
+func copyHeaders(dst, src http.Header) {
+	for k, values := range src {
+		dst[k] = append([]string(nil), values...)
+	}
+}
+
+func prepareOAuthReplayRequest(r *http.Request) (*http.Request, bool, error) {
+	out := r.Clone(r.Context())
+	if r.Body == nil || r.Body == http.NoBody || r.GetBody != nil {
+		return out, true, nil
+	}
+	if r.ContentLength < 0 || r.ContentLength > maxReplayableBodySize {
+		return out, false, nil
+	}
+	body, err := io.ReadAll(r.Body)
+	_ = r.Body.Close()
+	if err != nil {
+		return nil, false, err
+	}
+	setReplayableBody(out, body)
+	return out, true, nil
+}
+
 func withOAuthInjection(auth *oauthManager, next http.Handler) http.Handler {
 	if auth == nil {
 		return next
@@ -955,10 +1089,43 @@ func withOAuthInjection(auth *oauthManager, next http.Handler) http.Handler {
 			writeOAuthProxyError(w, err)
 			return
 		}
-		out := r.Clone(r.Context())
+		out, replayable, err := prepareOAuthReplayRequest(r)
+		if err != nil {
+			http.Error(w, "could not read request body", http.StatusBadRequest)
+			return
+		}
 		out.Header.Set("Authorization", "Bearer "+token)
-		next.ServeHTTP(w, out)
+		if !replayable || isWebSocketUpgradeRequest(r) {
+			next.ServeHTTP(w, out)
+			return
+		}
+		capture := newUnauthorizedCaptureWriter(w)
+		next.ServeHTTP(capture, out)
+		if !capture.isTokenExpired() {
+			capture.flushCaptured()
+			return
+		}
+		refreshed, err := auth.RefreshRejectedToken(token)
+		if err != nil {
+			writeOAuthProxyError(w, err)
+			return
+		}
+		retry := out.Clone(out.Context())
+		if out.GetBody != nil {
+			body, err := out.GetBody()
+			if err != nil {
+				capture.flushCaptured()
+				return
+			}
+			retry.Body = body
+		}
+		retry.Header.Set("Authorization", "Bearer "+refreshed)
+		next.ServeHTTP(w, retry)
 	})
+}
+
+func isWebSocketUpgradeRequest(r *http.Request) bool {
+	return strings.EqualFold(r.Header.Get("Upgrade"), "websocket")
 }
 
 func writeOAuthProxyError(w http.ResponseWriter, err error) {
